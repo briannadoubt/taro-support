@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  links:
+    name: Check local HTML links
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - run: |
+          python3 - <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+          from urllib.parse import urlsplit, unquote
+          import os
+          root = Path("docs").resolve()
+          pages = list(root.rglob("*.html"))
+          if not pages:
+              raise SystemExit("No HTML pages detected")
+          class Links(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.links = []
+              def handle_starttag(self, tag, attrs):
+                  self.links.extend(value for key, value in attrs if key in ("href", "src") and value)
+          missing = []
+          repo = os.environ["GITHUB_REPOSITORY"].split("/")[-1]
+          for page in pages:
+              parser = Links()
+              parser.feed(page.read_text(encoding="utf-8"))
+              for raw in parser.links:
+                  parsed = urlsplit(raw)
+                  if parsed.scheme or parsed.netloc or not parsed.path:
+                      continue
+                  value = unquote(parsed.path)
+                  if value.startswith("/" + repo + "/"):
+                      value = value[len(repo) + 1:]
+                  target = root / value.lstrip("/") if value.startswith("/") else page.parent / value
+                  if target.is_dir():
+                      target /= "index.html"
+                  if not target.exists():
+                      missing.append(f"{page.relative_to(root)}: {raw}")
+          if missing:
+              raise SystemExit("Broken local links:\n" + "\n".join(missing))
+          print(f"Checked {len(pages)} HTML pages")
+          PY
